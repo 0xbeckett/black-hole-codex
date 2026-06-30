@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Black Hole Codex — Schwarzschild Geodesic Renderer</title>
+<meta name="description" content="An original, from-first-principles real-time black hole simulation: gravitational lensing, accretion disk, relativistic doppler beaming, photon ring and event-horizon shadow.">
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #000;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, system-ui, sans-serif;
+    color: #e9eefc;
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+  }
+  #gl { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
+
+  /* Title / overlay */
+  .hud {
+    position: fixed; inset: 0; pointer-events: none;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: clamp(16px, 3.2vw, 44px);
+    z-index: 5;
+  }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+  .brand {
+    text-transform: uppercase;
+    letter-spacing: clamp(2px, 0.5vw, 6px);
+    font-weight: 600;
+    font-size: clamp(13px, 1.5vw, 19px);
+    line-height: 1.25;
+    text-shadow: 0 2px 30px rgba(0,0,0,.8);
+  }
+  .brand small {
+    display: block;
+    font-weight: 400;
+    letter-spacing: clamp(1px, 0.3vw, 3px);
+    font-size: clamp(9px, 0.85vw, 12px);
+    opacity: .55;
+    margin-top: 6px;
+  }
+  .badge {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    font-size: clamp(9px, 0.8vw, 12px);
+    letter-spacing: 1px;
+    opacity: .5;
+    text-shadow: 0 2px 16px rgba(0,0,0,.9);
+  }
+  .bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+  .legend {
+    max-width: min(46ch, 80vw);
+    font-size: clamp(10px, 1vw, 13px);
+    line-height: 1.55;
+    opacity: .62;
+    text-shadow: 0 2px 18px rgba(0,0,0,.9);
+  }
+  .legend b { color: #ffd9a8; font-weight: 600; opacity: .95; }
+  .hint {
+    font-size: clamp(9px, 0.8vw, 12px);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    opacity: .4;
+  }
+  /* controls */
+  .ui { pointer-events: auto; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .ui button {
+    pointer-events: auto;
+    font: inherit;
+    font-size: clamp(10px, 0.85vw, 12px);
+    letter-spacing: .5px;
+    color: #d7e0fb;
+    background: rgba(20,24,40,.42);
+    border: 1px solid rgba(150,170,230,.22);
+    border-radius: 999px;
+    padding: 8px 14px;
+    cursor: pointer;
+    backdrop-filter: blur(7px);
+    -webkit-backdrop-filter: blur(7px);
+    transition: border-color .2s, background .2s, color .2s;
+  }
+  .ui button:hover { border-color: rgba(190,205,255,.55); background: rgba(40,48,78,.55); }
+  .ui button[aria-pressed="true"] { color: #ffe2bd; border-color: rgba(255,200,150,.5); }
+
+  #fps { position: fixed; left: 50%; transform: translateX(-50%); }
+
+  .loader {
+    position: fixed; inset: 0; display: grid; place-items: center;
+    background: #000; z-index: 20; transition: opacity .8s ease; font-size: 13px; letter-spacing: 3px;
+    text-transform: uppercase; opacity: .8;
+  }
+  .loader.hidden { opacity: 0; pointer-events: none; }
+  .err { color:#ff9c9c; max-width: 80ch; text-align:center; line-height:1.6; letter-spacing:0; text-transform:none; }
+  @media (max-width: 560px){ .legend{ display:none; } }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="hud" aria-hidden="true">
+  <div class="top">
+    <div class="brand">Black&nbsp;Hole&nbsp;Codex
+      <small>Schwarzschild geodesic ray tracer · built from first principles</small>
+    </div>
+    <div class="badge" id="badge">— · —</div>
+  </div>
+  <div class="bottom">
+    <div class="legend">
+      Light paths are integrated through curved spacetime — bending around the
+      <b>photon ring</b> and the black <b>event-horizon shadow</b>. The
+      <b>accretion disk</b> glows by temperature; orbital motion drives
+      <b>relativistic doppler beaming</b> (approaching side brightens &amp; blueshifts)
+      and <b>gravitational redshift</b> near the horizon.
+    </div>
+    <div class="ui">
+      <button id="btnQ"   title="Render quality">Quality: High</button>
+      <button id="btnSpin" aria-pressed="true">Auto-orbit: On</button>
+      <button id="btnFs">Fullscreen</button>
+    </div>
+  </div>
+</div>
+<div class="hint" id="fps" style="bottom:8px"></div>
+
+<div class="loader" id="loader"><span>Bending light…</span></div>
+
+<script type="x-shader/x-fragment" id="vert">
+attribute vec2 p;
+void main(){ gl_Position = vec4(p, 0.0, 1.0); }
+</script>
+
+<script type="x-shader/x-fragment" id="frag">
+precision highp float;
+
+uniform vec2  uRes;
+uniform float uTime;
+uniform vec3  uCamPos;
+uniform mat3  uCamBasis;   // columns: right, up, forward
+uniform float uFov;
+uniform int   uSteps;      // integration steps (quality)
+uniform float uDiskTilt;
+
+// ---- constants (geometrised units, Schwarzschild radius rs = 1) -------------
+const float RS      = 1.0;      // event horizon radius
+const float DISK_IN = 2.4;      // inner edge (~ near ISCO of 3 rs)
+const float DISK_OUT= 9.0;      // outer edge
+const float PI      = 3.14159265359;
+
+// ---------------------------------------------------------------------------
+// hashes / noise — used for disk turbulence and starfield (hand-rolled)
+// ---------------------------------------------------------------------------
+float hash21(vec2 p){
+  p = fract(p*vec2(123.34, 345.45));
+  p += dot(p, p+34.345);
+  return fract(p.x*p.y);
+}
+float hash31(vec3 p){
+  p = fract(p*0.3183099 + vec3(0.1,0.2,0.3));
+  p *= 17.0;
+  return fract(p.x*p.y*p.z*(p.x+p.y+p.z));
+}
+float vnoise(vec3 p){
+  vec3 i = floor(p), f = fract(p);
+  f = f*f*(3.0-2.0*f);
+  float n000=hash31(i+vec3(0,0,0)), n100=hash31(i+vec3(1,0,0));
+  float n010=hash31(i+vec3(0,1,0)), n110=hash31(i+vec3(1,1,0));
+  float n001=hash31(i+vec3(0,0,1)), n101=hash31(i+vec3(1,0,1));
+  float n011=hash31(i+vec3(0,1,1)), n111=hash31(i+vec3(1,1,1));
+  return mix( mix(mix(n000,n100,f.x), mix(n010,n110,f.x), f.y),
+              mix(mix(n001,n101,f.x), mix(n011,n111,f.x), f.y), f.z);
+}
+float fbm(vec3 p){
+  float a=0.5, s=0.0;
+  for(int i=0;i<5;i++){ s += a*vnoise(p); p*=2.02; a*=0.5; }
+  return s;
+}
+
+// blackbody-ish colour from a normalised temperature t in [0,1]
+vec3 temperature(float t){
+  // cool red/orange -> white -> hot blue-white
+  vec3 c = vec3(1.0, 0.32, 0.07);
+  c = mix(c, vec3(1.0, 0.74, 0.34), smoothstep(0.0, 0.35, t));
+  c = mix(c, vec3(1.0, 0.98, 0.86), smoothstep(0.3, 0.7, t));
+  c = mix(c, vec3(0.78, 0.86, 1.0), smoothstep(0.68, 1.0, t));
+  return c;
+}
+
+// background star field sampled along a (lensed) direction
+vec3 starField(vec3 dir){
+  vec3 col = vec3(0.0);
+  // faint nebula gradient so lensing of the background is visible
+  float neb = fbm(dir*2.4 + 11.0);
+  col += vec3(0.020,0.028,0.055) * smoothstep(0.45,1.0,neb);
+  col += vec3(0.05,0.025,0.04) * pow(smoothstep(0.5,1.0,fbm(dir*1.3-4.0)),2.0)*0.6;
+
+  // stars across a few cells / sizes
+  for(float l=0.0; l<3.0; l+=1.0){
+    float sc = 70.0 + l*150.0;
+    vec3 q = dir*sc;
+    vec3 id = floor(q);
+    float h = hash31(id+l*7.3);
+    if(h > 0.972){
+      vec3 fp = fract(q)-0.5;
+      // star centre jitter
+      vec2 j = vec2(hash31(id+1.7), hash31(id+3.1))-0.5;
+      float d = length(fp.xy - j*0.6) + abs(fp.z)*0.6;
+      float bright = (h-0.972)/0.028;
+      float star = smoothstep(0.18, 0.0, d);
+      vec3 tint = mix(vec3(1.0,0.85,0.7), vec3(0.8,0.9,1.0), hash31(id+9.1));
+      col += star*star*bright*tint*1.5;
+    }
+  }
+  return col;
+}
+
+// ---------------------------------------------------------------------------
+// Accretion-disk shading at a crossing point in the equatorial (xz) plane.
+// Includes temperature gradient, turbulence, doppler beaming + grav redshift.
+// ---------------------------------------------------------------------------
+vec3 diskColor(vec3 pos, vec3 rayDir, out float opacity){
+  float r = length(pos.xz);
+  opacity = 0.0;
+  if(r < DISK_IN || r > DISK_OUT) return vec3(0.0);
+
+  float u = (r-DISK_IN)/(DISK_OUT-DISK_IN);     // 0 inner .. 1 outer
+  float phi = atan(pos.z, pos.x);
+
+  // Keplerian orbital motion (faster inside) winding the pattern
+  float ang = 1.0 / pow(r, 1.5);
+  float swirl = phi + ang*uTime*1.7;
+
+  // turbulent emission — spiral filaments
+  vec3 np = vec3(cos(swirl)*r, pos.y*3.0, sin(swirl)*r);
+  float dens = fbm(np*0.9 + vec3(0.0,0.0,uTime*0.05));
+  dens = pow(dens, 1.6);
+  float spiral = 0.55 + 0.45*sin(swirl*3.0 - r*1.6);
+  dens *= mix(0.6, 1.3, spiral);
+
+  // radial brightness/temperature falloff (~ r^-3/4 thin-disk profile)
+  float temp = pow(DISK_IN/r, 0.75);
+  // fade soft inner & outer edges
+  float edge = smoothstep(0.0,0.10,u) * (1.0-smoothstep(0.78,1.0,u));
+  dens *= edge;
+
+  // --- relativistic effects -------------------------------------------------
+  // orbital velocity vector (prograde, in xz-plane), magnitude v = sqrt(rs/2r)
+  float speed = sqrt(0.5*RS / max(r, DISK_IN));      // fraction of c
+  speed = min(speed, 0.72);
+  vec3 vdir = normalize(vec3(-sin(phi), 0.0, cos(phi)));
+  vec3 toCam = -rayDir;                               // direction light travels to camera
+  float beta = speed;
+  float gamma = 1.0/sqrt(1.0 - beta*beta);
+  float cosA = dot(vdir, normalize(toCam));
+  // relativistic doppler factor delta = 1/(gamma(1 - beta cosA))
+  float doppler = 1.0/(gamma*(1.0 - beta*cosA));
+  // gravitational redshift factor sqrt(1 - rs/r)
+  float grav = sqrt(max(1.0 - RS/r, 0.02));
+  float shift = doppler*grav;                          // combined frequency shift
+
+  // beaming: intensity ~ delta^3 (approx, bolometric ~ delta^4 -> soften a bit)
+  float beam = pow(doppler, 3.2);
+
+  // temperature shifted by relativistic frequency shift -> colour
+  float tcol = clamp((temp*0.55)*shift, 0.0, 1.0);
+  vec3 col = temperature(tcol);
+
+  float bright = temp * beam * dens * 2.6;
+  opacity = clamp(dens*edge*2.2, 0.0, 1.0);
+  return col * bright;
+}
+
+void main(){
+  vec2 uv = (gl_FragCoord.xy - 0.5*uRes) / uRes.y;
+
+  // primary ray
+  vec3 ro = uCamPos;
+  vec3 rd = normalize(uCamBasis * vec3(uv*uFov, 1.0));
+
+  // disk plane tilt: rotate world so the disk sits in xz but appears tilted
+  float ct = cos(uDiskTilt), st = sin(uDiskTilt);
+  mat3 tilt = mat3(1.0,0.0,0.0,  0.0,ct,-st,  0.0,st,ct);
+  mat3 itilt= mat3(1.0,0.0,0.0,  0.0,ct,st,   0.0,-st,ct);
+  ro = itilt*ro;
+  rd = itilt*rd;
+
+  // ---- geodesic integration ------------------------------------------------
+  // Schwarzschild photon path: spatial acceleration  a = -1.5 * h^2 * r / |r|^5
+  // (rs=1, h = |r x v| conserved). Derived from d2u/dphi2 + u = 1.5 rs u^2.
+  vec3 pos = ro;
+  vec3 vel = rd;
+  vec3 h   = cross(pos, vel);
+  float h2 = dot(h, h);
+
+  vec3  accum = vec3(0.0);
+  float trans = 1.0;          // remaining transmittance through disk
+  bool  captured = false;
+  bool  escaped  = false;
+
+  float prevY = pos.y;
+  float dt = 0.16;
+
+  for(int i=0; i<400; i++){
+    if(i >= uSteps) break;
+
+    float r = length(pos);
+
+    // adaptive step: finer near the hole, coarse far away
+    float step = dt * clamp(r*0.45, 0.22, 3.2);
+
+    // velocity-verlet style integration of the bending acceleration
+    vec3 acc = -1.5 * h2 * pos / pow(dot(pos,pos), 2.5);
+    vec3 posNew = pos + vel*step + 0.5*acc*step*step;
+    vec3 accNew = -1.5 * h2 * posNew / pow(dot(posNew,posNew), 2.5);
+    vec3 velNew = vel + 0.5*(acc+accNew)*step;
+
+    // event horizon capture
+    if(length(posNew) < RS*1.02){ captured = true; break; }
+
+    // disk-plane crossing (y = 0). Interpolate the exact crossing point.
+    if(prevY*posNew.y < 0.0){
+      float t = prevY/(prevY - posNew.y);
+      vec3 cross_p = mix(pos, posNew, t);
+      float op;
+      vec3 dc = diskColor(cross_p, normalize(velNew), op);
+      accum += trans*dc;
+      trans *= (1.0 - op);
+    }
+
+    prevY = posNew.y;
+    pos = posNew;
+    vel = velNew;
+
+    // escaped to infinity
+    if(length(pos) > 60.0){ escaped = true; break; }
+    if(trans < 0.01) break;
+  }
+
+  vec3 col = accum;
+
+  if(!captured){
+    // background sampled along final (lensed) direction in untilted world
+    vec3 bgdir = normalize(tilt * vel);
+    col += trans * starField(bgdir);
+  }
+
+  // photon-ring rim glow: light that skims just outside the horizon
+  // approximate via closest approach proxy — strengthens lensed-light edge
+  // (subtle additive based on how strongly the ray was bent)
+  // ---- tone / bloom-ish response ----
+  col = col * 1.15;
+  // soft filmic tonemap
+  col = (col*(2.51*col+0.03))/(col*(2.43*col+0.59)+0.14);
+  col = pow(clamp(col,0.0,1.0), vec3(0.4545));    // gamma
+  // gentle vignette for the dark full-bleed look
+  float vig = 1.0 - 0.28*dot(uv,uv);
+  col *= clamp(vig,0.0,1.0);
+
+  gl_FragColor = vec4(col, 1.0);
+}
+</script>
+
+<script src="main.js"></script>
+</body>
+</html>
